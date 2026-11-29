@@ -6,11 +6,13 @@ import Foundation
 ///
 /// Dedupe deliberately NOT keyed on ReadOrder: real files ship ReadOrder hardcoded to 0 on every line (field repro: anime MKV collapsed to one event under ReadOrder-keyed dedupe). Content key still absorbs byte-identical post-seek re-emits.
 ///
+/// Events are still written in ReadOrder: libass stacks same-Layer events by their position in the script, so typeset signs built from several lines (text over a block, a glow under its text) draw in reverse when a line starting later must sit underneath. Start time only breaks ReadOrder ties, which covers the hardcoded-0 files.
+///
 /// Not thread-safe; confine to one actor (typically host MainActor cue sink).
 public final class ASSScriptBuilder {
 
     private let header: String
-    private var events: [(start: Double, seq: Int, line: String)] = []
+    private var events: [(readOrder: Int, start: Double, seq: Int, line: String)] = []
     /// Content keys (`start|end|raw line`) of everything in `events`.
     private var seen: Set<String> = []
 
@@ -26,15 +28,16 @@ public final class ASSScriptBuilder {
     public func add(rawEventText: String, start: Double, end: Double) -> Bool {
         var addedAny = false
         for line in rawEventText.split(separator: "\n", omittingEmptySubsequences: true) {
-            // ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text. Numeric-ReadOrder check validates line SHAPE (rejects comma-heavy plain text); value itself untrustworthy and unused.
+            // ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text. Numeric ReadOrder also validates line SHAPE (rejects comma-heavy plain text).
             let fields = line.split(separator: ",", maxSplits: 8, omittingEmptySubsequences: false)
-            guard fields.count == 9, Int(fields[0]) != nil else { continue }
+            guard fields.count == 9, let readOrder = Int(fields[0]) else { continue }
             let key = "\(start)|\(end)|\(line)"
             guard !seen.contains(key) else { continue }
             seen.insert(key)
             let layer = fields[1]
             let tail = fields[2...].joined(separator: ",")
             events.append((
+                readOrder: readOrder,
                 start: start,
                 seq: events.count,
                 line: "Dialogue: \(layer),\(Self.timestamp(start)),\(Self.timestamp(end)),\(tail)"
@@ -44,7 +47,7 @@ public final class ASSScriptBuilder {
         return addedAny
     }
 
-    /// Full script: header then events ordered by start/seq. MKV CodecPrivate often ends after the last `Style:` WITHOUT an `[Events]` section, so appended `Dialogue:` lines land inside `[V4+ Styles]` and libass parses 0 events (field repro: "2 styles, 0 events"); synthesize the section + Format line when missing.
+    /// Full script: header then events ordered by ReadOrder/start/seq. MKV CodecPrivate often ends after the last `Style:` WITHOUT an `[Events]` section, so appended `Dialogue:` lines land inside `[V4+ Styles]` and libass parses 0 events (field repro: "2 styles, 0 events"); synthesize the section + Format line when missing.
     public func script() -> String {
         var lines = [header]
         lines.reserveCapacity(events.count + 2)
@@ -56,7 +59,7 @@ public final class ASSScriptBuilder {
             """)
         }
         let ordered = events.sorted {
-            ($0.start, $0.seq) < ($1.start, $1.seq)
+            ($0.readOrder, $0.start, $0.seq) < ($1.readOrder, $1.start, $1.seq)
         }
         for event in ordered {
             lines.append(event.line)

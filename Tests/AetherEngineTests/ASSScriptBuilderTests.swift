@@ -70,6 +70,19 @@ struct ASSScriptBuilderTests {
         #expect(earlier < later)
     }
 
+    @Test("Keeps ReadOrder stacking when an underlying line starts later")
+    func readOrderBeatsStartTime() {
+        // libass stacks same-Layer events by script position: the glow (ReadOrder 1) must stay
+        // under the text (ReadOrder 2) even though the text starts first.
+        let b = ASSScriptBuilder(header: header)
+        b.add(rawEventText: "2,0,Default,,0,0,0,,Text", start: 5, end: 8)
+        b.add(rawEventText: "1,0,Default,,0,0,0,,Glow", start: 6, end: 8)
+        let script = b.script()
+        let glow = script.range(of: ",Glow")!.lowerBound
+        let text = script.range(of: ",Text")!.lowerBound
+        #expect(glow < text)
+    }
+
     @Test("Splits multi-line cue bodies into separate events")
     func multiLineBody() {
         let b = ASSScriptBuilder(header: header)
